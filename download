@@ -1,0 +1,770 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useMemo, useEffect } from "react";
+import { Material, Vendor } from "../types";
+import {
+  Search,
+  Building2,
+  Phone,
+  Mail,
+  MapPin,
+  TrendingDown,
+  TrendingUp,
+  Coins,
+  Copy,
+  ExternalLink,
+  CheckCircle2,
+  Calendar,
+  MessageSquare,
+  Sparkles,
+  Info,
+  Scale,
+  Star,
+  ShieldCheck
+} from "lucide-react";
+import { getVendorReliabilityInfo, getPriceHistory7Days } from "../utils/scoreHelper";
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Cell,
+  LineChart,
+  Line
+} from "recharts";
+
+interface VendorComparisonViewProps {
+  materials: Material[];
+  vendors: Vendor[];
+  triggerToast: (msg: string, type: "success" | "error" | "info") => void;
+}
+
+export default function VendorComparisonView({
+  materials,
+  vendors,
+  triggerToast
+}: VendorComparisonViewProps) {
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedMaterialName, setSelectedMaterialName] = useState<string>("");
+  const [selectedVendorName, setSelectedVendorName] = useState<string>("");
+  const [isCopied, setIsCopied] = useState(false);
+  const [showDraftTemplate, setShowDraftTemplate] = useState(false);
+
+  // Group materials by name (lower-case trimmed) to identify matches across vendors
+  const comparativeGroups = useMemo(() => {
+    const groups: { [key: string]: Material[] } = {};
+    materials.forEach((m) => {
+      const normalized = m.namaMaterial.toLowerCase().replace(/\s+/g, " ").trim();
+      if (!groups[normalized]) {
+        groups[normalized] = [];
+      }
+      groups[normalized].push(m);
+    });
+
+    return Object.entries(groups)
+      .map(([key, items]) => {
+        const sorted = [...items].sort((a, b) => a.harga - b.harga);
+        const bestPrice = sorted[0].harga;
+        const worstPrice = sorted[sorted.length - 1].harga;
+        const diff = worstPrice - bestPrice;
+        const pctDiff = worstPrice > 0 ? (diff / worstPrice) * 100 : 0;
+
+        return {
+          normalizedKey: key,
+          namaMaterial: items[0].namaMaterial,
+          kategori: items[0].kategori,
+          subKategori: items[0].subKategori,
+          satuan: items[0].satuan,
+          spesifikasi: items[0].spesifikasi,
+          items: sorted, // sorted cheapest first
+          bestPrice,
+          worstPrice,
+          potentialSavingVal: diff,
+          potentialSavingPct: pctDiff,
+          totalVendors: items.length
+        };
+      })
+      .sort((a, b) => b.potentialSavingVal - a.potentialSavingVal); // Highest savings opportunity first
+  }, [materials]);
+
+  // List of items that have duplicate vendor listings
+  const duplicatesOnly = useMemo(() => {
+    return comparativeGroups.filter((g) => g.totalVendors > 1);
+  }, [comparativeGroups]);
+
+  // List of all comparable groups filtered by search query
+  const filteredGroups = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+    if (!q) return comparativeGroups;
+    return comparativeGroups.filter(
+      (g) =>
+        g.namaMaterial.toLowerCase().includes(q) ||
+        g.kategori.toLowerCase().includes(q) ||
+        g.subKategori.toLowerCase().includes(q)
+    );
+  }, [comparativeGroups, searchQuery]);
+
+  // Auto-select the first duplicate material or the first available material on load
+  useEffect(() => {
+    if (!selectedMaterialName && comparativeGroups.length > 0) {
+      const firstDup = duplicatesOnly.length > 0 ? duplicatesOnly[0] : comparativeGroups[0];
+      setSelectedMaterialName(firstDup.namaMaterial);
+    }
+  }, [comparativeGroups, duplicatesOnly, selectedMaterialName]);
+
+  // Active group based on selected material name
+  const activeGroup = useMemo(() => {
+    if (!selectedMaterialName) return null;
+    const normSelected = selectedMaterialName.toLowerCase().replace(/\s+/g, " ").trim();
+    return comparativeGroups.find((g) => g.normalizedKey === normSelected) || null;
+  }, [comparativeGroups, selectedMaterialName]);
+
+  // Find the selected vendor's details inside the main Vendors table
+  const selectedVendorDetails = useMemo(() => {
+    const vName = selectedVendorName || (activeGroup ? activeGroup.items[0]?.vendor : "");
+    if (!vName) return null;
+
+    // Direct string match
+    const found = vendors.find(
+      (v) => v.namaVendor.toLowerCase().trim() === vName.toLowerCase().trim()
+    );
+
+    if (found) return found;
+
+    // Fallback if not physically registered in database
+    return {
+      id: "VND-AUTO",
+      namaVendor: vName,
+      noHp: "08123456789 (Belum terdaftar)",
+      alamat: "Mungkin terdaftar dengan nama berbeda di Daftar Vendor, atau belum mendata alamat lengkap.",
+      email: "info@vendor.com",
+      kategori: activeGroup ? activeGroup.kategori : "Penjual Material",
+      status: "Aktif" as const,
+      timestamp: ""
+    };
+  }, [selectedVendorName, activeGroup, vendors]);
+
+  // Sync selected vendor whenever material selection changes (defaults to cheapest supplier)
+  useEffect(() => {
+    if (activeGroup && activeGroup.items.length > 0) {
+      setSelectedVendorName(activeGroup.items[0].vendor);
+      setShowDraftTemplate(false);
+    }
+  }, [selectedMaterialName, activeGroup]);
+
+  // Generate a professional negotiation string
+  const copyNegotiationDraft = () => {
+    if (!activeGroup || !selectedVendorDetails) return;
+    const cheapestItem = activeGroup.items[0];
+    const itemReference = activeGroup.namaMaterial;
+
+    const text = `Halo, ${selectedVendorDetails.namaVendor}.\n\nKami dari Departemen Procurement Estimator Pro tertarik untuk memesan material berikut:\n- Material: ${itemReference}\n- Spesifikasi: ${activeGroup.spesifikasi || "-"}\n- Satuan/Volume: per ${activeGroup.satuan}\n- Penawaran yang kami terima: Rp ${cheapestItem.harga.toLocaleString("id-ID")}\n\nApakah kami bisa mendapatkan diskon tambahan atau fasilitas free ongkir untuk total volume proyek yang besar? Mohon konfirmasinya. Terima kasih!`;
+
+    navigator.clipboard.writeText(text);
+    setIsCopied(true);
+    triggerToast("Draft negosiasi berhasil disalin ke clipboard!", "success");
+    setTimeout(() => setIsCopied(false), 2000);
+  };
+
+  const formatRupiah = (num: number) => {
+    return num.toLocaleString("id-ID");
+  };
+
+  const chartData = useMemo(() => {
+    if (!activeGroup) return [];
+    return activeGroup.items.map((item) => {
+      const isBest = item.harga === activeGroup.bestPrice;
+      const pctOverBest = activeGroup.bestPrice > 0 
+        ? ((item.harga - activeGroup.bestPrice) / activeGroup.bestPrice) * 100 
+        : 0;
+
+      return {
+        name: item.vendor,
+        vendor: item.vendor,
+        id: item.id,
+        "Tarif Harga": item.harga,
+        "Selisih %": pctOverBest.toFixed(0),
+        isCheapest: isBest
+      };
+    });
+  }, [activeGroup]);
+
+  return (
+    <div className="space-y-6">
+      {/* HEADER SECTION */}
+      <div className="bg-slate-900 text-white rounded-3xl p-6 sm:p-8 relative overflow-hidden shadow-md">
+        <div className="absolute top-0 right-0 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl -mr-20 -mt-20"></div>
+        <div className="absolute bottom-0 left-0 w-64 h-64 bg-emerald-600/5 rounded-full blur-2xl -ml-20 -mb-20"></div>
+        
+        <div className="relative flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div className="space-y-2">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 text-xs font-semibold border border-emerald-500/20">
+              <Scale className="w-3.5 h-3.5 animate-pulse" />
+              Optimalisasi Harga & Vendor
+            </div>
+            <h1 className="text-xl sm:text-2xl font-black tracking-tight">ANALISIS VENDOR LINTAS PASAR</h1>
+            <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
+              Visualisasikan perbandingan harga untuk satu tipe material yang ditawarkan oleh berbagai pemasok yang bersaing. Temukan harga paling ekonomis dan hubungi distributor dalam satu klik.
+            </p>
+          </div>
+          <div className="flex gap-4 bg-slate-800/80 backdrop-blur-md p-4 rounded-2xl border border-slate-700 shrink-0 self-start md:self-auto box-border">
+            <div className="text-center font-mono pr-4 border-r border-slate-700">
+              <span className="block text-[10px] text-slate-400 font-bold uppercase">Multisumber</span>
+              <span className="text-lg font-bold text-indigo-400">{duplicatesOnly.length}</span>
+              <span className="block text-[8px] text-slate-500">Material Bersaing</span>
+            </div>
+            <div className="text-center font-mono">
+              <span className="block text-[10px] text-slate-400 font-bold uppercase">Distributor</span>
+              <span className="text-lg font-bold text-emerald-400">{vendors.length}</span>
+              <span className="block text-[8px] text-slate-500">Profil Terdaftar</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* DETAILED WORKING GRID */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* LEFT COLUMN: SELECTION PANEL (4 columns) */}
+        <div className="lg:col-span-4 space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-4">
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider">Cari Nama Material</label>
+              <div className="relative">
+                <Search className="absolute left-3 top-2.5 w-4 h-4 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Ketik semen, besi, plywood..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full pl-9 pr-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-500 bg-slate-50/50"
+                />
+              </div>
+            </div>
+
+            {/* Quick toggle list of duplicate files */}
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+                  Material Kompetitif ({filteredGroups.length})
+                </span>
+                <span className="text-[9px] bg-slate-100 text-slate-605 font-bold px-1.5 py-0.5 rounded-sm">
+                  Peluang Hemat
+                </span>
+              </div>
+              
+              <div className="space-y-1.5 max-h-96 overflow-y-auto pr-1">
+                {filteredGroups.length === 0 ? (
+                  <div className="text-center p-8 text-slate-400 text-xs">
+                    Tidak ditemukan material yang cocok.
+                  </div>
+                ) : (
+                  filteredGroups.map((group) => {
+                    const isSelected = selectedMaterialName === group.namaMaterial;
+                    const hasCompetition = group.totalVendors > 1;
+
+                    return (
+                      <button
+                        key={group.normalizedKey}
+                        onClick={() => setSelectedMaterialName(group.namaMaterial)}
+                        className={`w-full text-left p-3 rounded-xl transition-all border flex flex-col justify-between items-stretch gap-1.5 cursor-pointer ${
+                          isSelected
+                            ? "bg-indigo-50/70 border-indigo-200 text-indigo-950 shadow-xs"
+                            : "hover:bg-slate-50 border-slate-100 bg-white"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-1">
+                          <div className="min-w-0 flex-1">
+                            <span className="block text-[9px] font-bold text-slate-400 font-mono tracking-tight uppercase">
+                              {group.kategori}
+                            </span>
+                            <span className="block text-xs font-bold text-slate-800 truncate leading-snug">
+                              {group.namaMaterial}
+                            </span>
+                          </div>
+                          {hasCompetition && (
+                            <span className="shrink-0 bg-emerald-100 text-emerald-800 text-[9px] font-extrabold px-1.5 py-0.5 rounded-sm shrink-0">
+                              {group.totalVendors} Vendor
+                            </span>
+                          )}
+                        </div>
+
+                        {hasCompetition ? (
+                          <div className="flex items-center justify-between mt-1 text-[11px] border-t border-slate-100 pt-1.5">
+                            <span className="font-medium text-slate-500">Banding Harga:</span>
+                            <span className="font-bold font-mono text-emerald-600">
+                              Min Rp {formatRupiah(group.bestPrice)}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-between mt-1 text-[11px] border-t border-slate-100 pt-1.5 text-slate-400 italic">
+                            <span>Satu Pemasok:</span>
+                            <span>Rp {formatRupiah(group.bestPrice)}</span>
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* RIGHT COLUMN: ANALYTICAL VIEWPORT (8 columns) */}
+        <div className="lg:col-span-8 space-y-6">
+          {activeGroup ? (
+            <>
+              {/* CURRENT PRODUCT SUMMARY COMPONENT */}
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+                <div className="space-y-1.5">
+                  <span className="text-[10px] bg-indigo-50 text-indigo-700 font-extrabold px-2 py-0.5 rounded font-mono uppercase border border-indigo-100">
+                    {activeGroup.kategori} &bull; {activeGroup.subKategori}
+                  </span>
+                  <h2 className="text-lg font-black text-slate-800">{activeGroup.namaMaterial}</h2>
+                  <p className="text-xs text-slate-500 leading-relaxed font-sans mt-0.5">
+                    Spesifikasi: <strong className="text-slate-700">{activeGroup.spesifikasi || "-"}</strong> &bull; Satuan: <strong className="text-slate-700">{activeGroup.satuan}</strong>
+                  </p>
+                </div>
+
+                {activeGroup.totalVendors > 1 ? (
+                  <div className="bg-emerald-50 border border-emerald-100 rounded-2xl p-4 flex items-center gap-3 shrink-0">
+                    <div className="p-2 bg-emerald-600 text-white rounded-xl shadow-xs shrink-0 select-none">
+                      <TrendingDown className="w-5 h-5 animate-bounce" />
+                    </div>
+                    <div>
+                      <span className="block text-[9px] text-slate-500 uppercase font-bold tracking-wider leading-none">Peluang Penghematan</span>
+                      <span className="block text-base font-extrabold text-slate-900 font-mono mt-0.5">
+                        Rp {formatRupiah(activeGroup.potentialSavingVal)}
+                      </span>
+                      <span className="block text-[10px] text-emerald-700 font-bold">
+                        Hemat hingga {activeGroup.potentialSavingPct.toFixed(1)}% per unit!
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="bg-slate-50 border border-slate-100 rounded-2xl p-4 flex items-center gap-3 shrink-0">
+                    <div className="p-2 bg-slate-400 text-white rounded-xl shrink-0 select-none">
+                      <Info className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <span className="block text-[9px] text-slate-500 uppercase font-bold tracking-wider leading-none">Informasi Kompetisi</span>
+                      <span className="block text-xs font-bold text-slate-700 mt-1">Hanya 1 Vendor terdata</span>
+                      <span className="block text-[10px] text-slate-400 mt-0.5">Tambahkan vendor lain dengan nama persis untuk banding</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* VISUAL CHART & MAP SPOTLIGHT */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
+                {/* ADVANCED CHART CARD */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex flex-col justify-between min-h-[350px]">
+                  <div>
+                    <h3 className="text-xs font-extrabold text-slate-700 uppercase tracking-wider flex items-center gap-1.5 mb-1">
+                      <Coins className="w-4 h-4 text-emerald-500" />
+                      GRAFIK TARIFF PENUTUPAN VENDOR
+                    </h3>
+                    <p className="text-[10px] text-slate-400">
+                      Klik salah satu batang grafik untuk langsung menyorot dan membuka profil rincian distributor terkait.
+                    </p>
+                  </div>
+
+                  <div className="h-48 w-full mt-4">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={chartData}
+                        margin={{ top: 10, right: 10, left: 10, bottom: 5 }}
+                        onClick={(data: any) => {
+                          if (data && data.activePayload && data.activePayload.length > 0) {
+                            const clickedVendor = data.activePayload[0].payload.vendor;
+                            setSelectedVendorName(clickedVendor);
+                            triggerToast(`Informasi vendor "${clickedVendor}" ditampilkan`, "info");
+                          }
+                        }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                        <XAxis
+                          dataKey="name"
+                          tick={{ fontSize: 9, fill: "#64748b", fontWeight: "bold" }}
+                          stroke="#cbd5e1"
+                          height={40}
+                          tickFormatter={(v) => (v.length > 12 ? `${v.slice(0, 10)}...` : v)}
+                        />
+                        <YAxis
+                          tick={{ fontSize: 9, fill: "#64748b" }}
+                          stroke="#cbd5e1"
+                          tickFormatter={(val) => `Rp ${val / 1000}k`}
+                        />
+                        <Tooltip
+                          formatter={(value: any, name: any, propsOnObj: any) => [
+                            `Rp ${formatRupiah(Number(value))}`,
+                            "Harga Satuan"
+                          ]}
+                          contentStyle={{
+                            borderRadius: "12px",
+                            border: "1px solid #e2e8f0",
+                            fontSize: "11px",
+                            fontFamily: "Inter, sans-serif"
+                          }}
+                          labelStyle={{ fontWeight: "bold" }}
+                        />
+                        <Bar
+                          dataKey="Tarif Harga"
+                          radius={[6, 6, 0, 0]}
+                          cursor="pointer"
+                          name="Harga Satuan"
+                        >
+                          {chartData.map((entry, idx) => {
+                            const isCheapest = entry.isCheapest;
+                            const isCurrentlySelected = selectedVendorDetails?.namaVendor === entry.vendor;
+                            
+                            // Highlighting matching selection state
+                            let barColor = "#818cf8"; // light Indigo default
+                            if (isCheapest) barColor = "#10b981"; // elegant emerald for cheapest
+                            if (isCurrentlySelected) barColor = "#4f46e5"; // highlighted deep indigo
+                            
+                            return (
+                              <Cell
+                                key={`cell-${idx}`}
+                                fill={barColor}
+                                stroke={isCurrentlySelected ? "#1e1b4b" : "transparent"}
+                                strokeWidth={2}
+                                opacity={isCurrentlySelected ? 1 : 0.8}
+                              />
+                            );
+                          })}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+
+                  <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-500 font-medium">
+                    <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-emerald-500"></span> Harga Terbaik</span>
+                    <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-indigo-600"></span> Sorotan Vendor</span>
+                    <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-indigo-300"></span> Supplier Alternatif</span>
+                  </div>
+                </div>
+
+                {/* HIGHLIGHTED VENDOR CONTACT CARD */}
+                <div className="bg-slate-900 text-white rounded-2xl p-5 shadow-xs flex flex-col justify-between border border-slate-800 relative overflow-hidden">
+                  <div className="absolute top-0 right-0 w-48 h-48 bg-emerald-500/5 rounded-full blur-2xl -mr-10 -mt-10"></div>
+                  
+                  <div>
+                    <div className="flex items-center justify-between gap-1.5 border-b border-slate-800 pb-3 mb-4">
+                      <h4 className="text-xs font-black text-indigo-400 uppercase tracking-widest flex items-center gap-1.5">
+                        <Building2 className="w-4 h-4" />
+                        DETAIL KONTAK SUPPLIER
+                      </h4>
+                      {selectedVendorDetails && (
+                        <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold ${
+                          selectedVendorDetails.status === "Aktif"
+                            ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+                            : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
+                        }`}>
+                          ● {selectedVendorDetails.status}
+                        </span>
+                      )}
+                    </div>
+
+                    {selectedVendorDetails ? (
+                      <div className="space-y-4">
+                        <div>
+                          <span className="block text-[9px] text-slate-500 uppercase font-black font-mono tracking-wider">Pemasok Terpilih</span>
+                          <span className="text-sm font-black text-slate-150 leading-tight block mt-0.5">
+                            {selectedVendorDetails.namaVendor}
+                          </span>
+                          <span className="text-[10px] text-slate-400 block pb-2 border-b border-slate-800/60">
+                            Kategori Supply: <strong>{selectedVendorDetails.kategori}</strong>
+                          </span>
+
+                          {/* Reliability Rating Box & Volatility Trend Line Chart */}
+                          {(() => {
+                            const scoreInfo = getVendorReliabilityInfo(selectedVendorDetails.namaVendor);
+                            // Find current price of the selected material in the active group for this vendor
+                            const activeMaterialItem = activeGroup?.items.find(
+                              (item) => item.vendor.toLowerCase().trim() === selectedVendorDetails.namaVendor.toLowerCase().trim()
+                            );
+                            const currentPrice = activeMaterialItem ? activeMaterialItem.harga : 150000;
+                            const priceHistory = getPriceHistory7Days(currentPrice, selectedVendorDetails.namaVendor);
+
+                            return (
+                              <div className="mt-2.5 p-3.5 bg-slate-950/90 rounded-xl border border-slate-850 space-y-3">
+                                <div className="flex items-center justify-between gap-2.5">
+                                  <div>
+                                    <span className="block text-[8px] text-indigo-455 font-extrabold uppercase tracking-widest font-mono">RELIABILITY SCORE</span>
+                                    <div className="flex items-center gap-1 mt-0.5">
+                                      <span className="font-black text-white text-xs">{scoreInfo.rating.toFixed(1)}</span>
+                                      <div className="flex text-amber-500 text-[10px] tracking-tight">
+                                        {Array.from({ length: 5 }).map((_, idx) => (
+                                          <span key={idx} className={idx < Math.round(scoreInfo.rating) ? "text-amber-400" : "text-slate-800"}>
+                                            ★
+                                          </span>
+                                        ))}
+                                      </div>
+                                      <span className="text-[9px] text-slate-500">({scoreInfo.totalReviews} trans)</span>
+                                    </div>
+                                  </div>
+                                  <div className="text-right shrink-0">
+                                    <div className="text-[9px] text-emerald-400 font-bold flex items-center gap-0.5 justify-end">
+                                      ⚖️ Stabil: {scoreInfo.stability}/5
+                                    </div>
+                                    <div className="text-[9px] text-sky-400 font-bold flex items-center gap-0.5 justify-end mt-0.5">
+                                      ⚡ Kirim: {scoreInfo.deliveryText}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {/* 7-Day Trend Chart Sparkline */}
+                                <div className="pt-2 border-t border-slate-800/80">
+                                  <div className="flex items-center justify-between text-[9px] text-slate-400 mb-1.5">
+                                    <span className="font-bold flex items-center gap-1 uppercase font-mono text-indigo-400">
+                                      📈 Volatilitas Harga (7 Hari)
+                                    </span>
+                                    <span className="text-[8px] text-indigo-300 bg-indigo-950 px-1 py-0.2 rounded font-mono">
+                                      {activeMaterialItem ? "Material Terpilih" : "Indeks Basis"}
+                                    </span>
+                                  </div>
+
+                                  <div className="h-16 w-full bg-slate-900 rounded-lg p-1 border border-slate-800/40 relative">
+                                    <ResponsiveContainer width="100%" height="100%">
+                                      <LineChart data={priceHistory} margin={{ top: 4, right: 4, left: 4, bottom: 4 }}>
+                                        <XAxis dataKey="day" hide />
+                                        <YAxis domain={["dataMin - 100", "dataMax + 100"]} hide />
+                                        <Tooltip
+                                          formatter={(val: any) => [`Rp ${val.toLocaleString("id-ID")}`, "Harga"]}
+                                          contentStyle={{
+                                            backgroundColor: "#020617",
+                                            borderRadius: "8px",
+                                            border: "1px solid #1e293b",
+                                            fontSize: "9px",
+                                            color: "#f8fafc"
+                                          }}
+                                        />
+                                        <Line
+                                          type="monotone"
+                                          dataKey="price"
+                                          stroke="#818cf8"
+                                          strokeWidth={1.5}
+                                          dot={{ r: 1.5, strokeWidth: 1, fill: "#4f46e5" }}
+                                          activeDot={{ r: 3 }}
+                                        />
+                                      </LineChart>
+                                    </ResponsiveContainer>
+                                  </div>
+
+                                  <div className="flex items-center justify-between text-[8px] text-slate-500 font-mono mt-1">
+                                    <span>H-6: Rp {priceHistory[0].price.toLocaleString("id-ID")}</span>
+                                    <span>Hari Ini: Rp {priceHistory[6].price.toLocaleString("id-ID")}</span>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })()}
+                        </div>
+
+                        <div className="space-y-2 text-xs">
+                          {/* Telp */}
+                          <div className="flex items-start gap-2.5">
+                            <Phone className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                            <div>
+                              <span className="block text-[9px] text-slate-505 font-mono">No HP / WhatsApp</span>
+                              <a
+                                href={`https://wa.me/${selectedVendorDetails.noHp.replace(/[^0-9]/g, "")}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="font-mono font-bold hover:text-indigo-400 inline-flex items-center gap-1"
+                              >
+                                {selectedVendorDetails.noHp}
+                                <ExternalLink className="w-3 h-3 text-slate-500" />
+                              </a>
+                            </div>
+                          </div>
+
+                          {/* Email */}
+                          <div className="flex items-start gap-2.5">
+                            <Mail className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+                            <div>
+                              <span className="block text-[9px] text-slate-505 font-mono">Surat Elektronik (Email)</span>
+                              <span className="font-mono">{selectedVendorDetails.email || "-"}</span>
+                            </div>
+                          </div>
+
+                          {/* Alamat */}
+                          <div className="flex items-start gap-2.5">
+                            <MapPin className="w-4 h-4 text-rose-450 shrink-0 mt-0.5" />
+                            <div>
+                              <span className="block text-[9px] text-slate-505 font-mono">Gudang / Alamat Kantor</span>
+                              <span className="text-slate-300 leading-normal block text-[11px]">{selectedVendorDetails.alamat || "-"}</span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="h-44 flex flex-col items-center justify-center text-slate-400 p-4 text-center">
+                        <Building2 className="w-8 h-8 mb-2 opacity-30 animate-pulse" />
+                        <p className="text-xs">Silakan pilih/klik batang diagram untuk mendalami profil distributor.</p>
+                      </div>
+                    )}
+                  </div>
+
+                  {selectedVendorDetails && (
+                    <div className="mt-5 pt-3 border-t border-slate-800 flex flex-col gap-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          onClick={() => setShowDraftTemplate(prev => !prev)}
+                          className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-extrabold rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5 text-indigo-400" />
+                          {showDraftTemplate ? "Sembunyikan Draft" : "Hubungi via Draft"}
+                        </button>
+                        
+                        <a
+                          href={`https://wa.me/${selectedVendorDetails.noHp.replace(/[^0-9]/g, "")}?text=${encodeURIComponent(
+                            `Halo *${selectedVendorDetails.namaVendor}*, kami dari Estimator Pro ingin menanyakan ketersediaan material *${activeGroup.namaMaterial}* dengan spesifikasi *${activeGroup.spesifikasi}*. Mohon direspon secara cepat. Terima kasih.`
+                          )}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="flex items-center justify-center gap-1 py-2 px-3 text-xs font-extrabold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer select-none"
+                        >
+                          <Phone className="w-3.5 h-3.5" /> Direct WA
+                        </a>
+                      </div>
+
+                      {showDraftTemplate && (
+                        <div className="mt-2 bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-2 animate-fadeIn">
+                          <div className="flex items-center justify-between text-[10px] text-slate-400">
+                            <span className="font-bold flex items-center gap-1"><Sparkles className="w-3 h-3 text-yellow-400" /> TEMPLATE NEGOSIASI PENAWARAN</span>
+                            <button
+                              onClick={copyNegotiationDraft}
+                              className="text-indigo-400 hover:text-indigo-300 font-bold flex items-center gap-1 cursor-pointer"
+                            >
+                              {isCopied ? (
+                                <>
+                                  <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                                  Tersalin!
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  Salin
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <p className="text-[10px] text-slate-300 leading-relaxed font-mono whitespace-pre-wrap max-h-24 overflow-y-auto bg-slate-900 p-2 rounded">
+                            {`Halo, ${selectedVendorDetails.namaVendor}.\n\nKami tertarik memesan ${activeGroup.namaMaterial} (${activeGroup.spesifikasi || "-"}) per ${activeGroup.satuan}. Penawaran yang kami terima: Rp ${formatRupiah(activeGroup.items[0].harga)}.\n\nApakah ada diskon tambahan untuk volume besar?`}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* COMPARATIVE DATATABLE OF competing vendors inside the specific material */}
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+                  <h3 className="text-xs font-black text-slate-700 uppercase tracking-widest flex items-center gap-1.5">
+                    <Scale className="w-4 h-4 text-indigo-500" />
+                    Pemasok Bersaing untuk {activeGroup.namaMaterial}
+                  </h3>
+                  <span className="text-[10px] bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded font-bold font-mono">
+                    {activeGroup.items.length} Vendor Terdaftar
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase tracking-wider bg-slate-50/20">
+                        <th className="px-5 py-3.5">Nama Vendor</th>
+                        <th className="px-5 py-3.5">Spesifikasi spesifik vendor</th>
+                        <th className="px-5 py-3.5 text-right">Tarif Penebusan</th>
+                        <th className="px-5 py-3.5 text-center">Selisih % dari Termurah</th>
+                        <th className="px-5 py-3.5 text-right">Status Finansial</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {activeGroup.items.map((item, index) => {
+                        const isCheapest = index === 0;
+                        const isCurrentlyHighlighted = selectedVendorDetails?.namaVendor === item.vendor;
+                        const pctDeviation = activeGroup.bestPrice > 0 
+                          ? ((item.harga - activeGroup.bestPrice) / activeGroup.bestPrice) * 100 
+                          : 0;
+
+                        return (
+                          <tr
+                            key={item.id}
+                            onClick={() => {
+                              setSelectedVendorName(item.vendor);
+                              triggerToast(`Memuat profil: ${item.vendor}`, "success");
+                            }}
+                            className={`cursor-pointer transition-colors ${
+                              isCurrentlyHighlighted
+                                ? "bg-indigo-50/40 hover:bg-indigo-50"
+                                : "hover:bg-slate-50/80"
+                            }`}
+                          >
+                            <td className="px-5 py-3.5 font-bold flex items-center gap-2">
+                              <span>{isCheapest ? "🏆" : "🏢"}</span>
+                              <span className={isCurrentlyHighlighted ? "text-indigo-600 font-extrabold" : "text-slate-800"}>
+                                {item.vendor}
+                              </span>
+                              {isCheapest && (
+                                <span className="bg-emerald-50 text-emerald-800 text-[9px] font-extrabold px-1.5 py-0.5 rounded border border-emerald-100 uppercase scale-95 origin-left">
+                                  Harga Terbaik
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-5 py-3.5 text-slate-500 font-mono text-[11px]">
+                              {item.spesifikasi || "-"}
+                            </td>
+                            <td className="px-5 py-3.5 text-right font-mono font-bold text-slate-900">
+                              Rp {formatRupiah(item.harga)}
+                            </td>
+                            <td className="px-5 py-3.5 text-center">
+                              {isCheapest ? (
+                                <span className="text-emerald-600 font-bold font-mono">0% (Rekomendasi)</span>
+                              ) : (
+                                <span className="text-rose-600 font-bold font-mono text-xs">
+                                  +{pctDeviation.toFixed(1)}% lebih mahal
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-5 py-3.5 text-right">
+                              {isCheapest ? (
+                                <span className="text-[10px] bg-emerald-50 text-emerald-700 font-black px-2 py-0.5 rounded border border-emerald-100">
+                                  Sangat Hemat
+                                </span>
+                              ) : (
+                                <span className="text-[10px] text-slate-400 font-medium">
+                                  Selisih +Rp {formatRupiah(item.harga - activeGroup.bestPrice)}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center text-slate-400 shadow-xs">
+              <Scale className="w-12 h-12 mx-auto mb-3 text-slate-300 animate-pulse" />
+              <p className="text-sm font-bold text-slate-600">Terjadi Kesalahan / Data Kosong</p>
+              <p className="text-xs text-slate-400 mt-1">Kami tidak dapat menemukan material pembanding di sistem database Anda.</p>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

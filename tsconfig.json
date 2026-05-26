@@ -1,0 +1,6 @@
+{
+  "name": "Aplikasi AHSP & Database Material",
+  "description": "Sistem estimasi konstruksi profesional untuk Quantity Surveyor (QS), purchasing, dan manajemen proyek untuk mengelola data material, upah, alat, analisis AHSP, dan RAB terotomatisasi dengan integrasi Google Apps Script & Spreadsheet.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

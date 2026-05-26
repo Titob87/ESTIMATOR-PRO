@@ -1,0 +1,1761 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useMemo } from "react";
+import { Material, Upah, Alat, UserRole, Vendor } from "../types";
+import {
+  Search,
+  Plus,
+  Trash2,
+  Edit2,
+  Download,
+  Printer,
+  ChevronLeft,
+  ChevronRight,
+  Filter,
+  Layers,
+  Wrench,
+  Coins,
+  ShieldAlert,
+  HardHat,
+  X,
+  FileSpreadsheet,
+  Store, // we'll use Store or HardHat for Vendors
+  Star,
+  Award,
+  ShieldCheck,
+  ThumbsUp
+} from "lucide-react";
+import { getVendorReliabilityInfo } from "../utils/scoreHelper";
+
+interface MaterialDatabaseViewProps {
+  materials: Material[];
+  wages: Upah[];
+  tools: Alat[];
+  vendors: Vendor[];
+  role: UserRole;
+  onAddMaterial: (material: Omit<Material, "id" | "timestamp">) => Promise<any>;
+  onUpdateMaterial: (material: Material) => Promise<any>;
+  onDeleteMaterial: (id: string) => Promise<any>;
+  onAddWage: (wage: Omit<Upah, "id" | "timestamp">) => Promise<any>;
+  onUpdateWage: (wage: Upah) => Promise<any>;
+  onDeleteWage: (id: string) => Promise<any>;
+  onAddTool: (tool: Omit<Alat, "id" | "timestamp">) => Promise<any>;
+  onUpdateTool: (tool: Alat) => Promise<any>;
+  onDeleteTool: (id: string) => Promise<any>;
+  onAddVendor: (vendor: Omit<Vendor, "id" | "timestamp">) => Promise<any>;
+  onUpdateVendor: (vendor: Vendor) => Promise<any>;
+  onDeleteVendor: (id: string) => Promise<any>;
+  triggerToast: (msg: string, type: "success" | "error" | "info") => void;
+  requestDeleteConfirm: (itemName: string, message: string, onConfirm: () => void) => void;
+}
+
+type SubTabType = "material" | "upah" | "alat" | "vendor";
+
+export default function MaterialDatabaseView({
+  materials,
+  wages,
+  tools,
+  vendors = [],
+  role,
+  onAddMaterial,
+  onUpdateMaterial,
+  onDeleteMaterial,
+  onAddWage,
+  onUpdateWage,
+  onDeleteWage,
+  onAddTool,
+  onUpdateTool,
+  onDeleteTool,
+  onAddVendor,
+  onUpdateVendor,
+  onDeleteVendor,
+  triggerToast,
+  requestDeleteConfirm
+}: MaterialDatabaseViewProps) {
+  const [activeSubTab, setActiveSubTab] = useState<SubTabType>("material");
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("");
+  const [currentPage, setCurrentPage] = useState(1);
+  const itemsPerPage = 8;
+
+  // Sorting State
+  const [sortField, setSortField] = useState<string>("id");
+  const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
+
+  // Form Management States
+  const [isFormOpen, setIsFormOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<any | null>(null);
+
+  // Material Form Data
+  const [matName, setMatName] = useState("");
+  const [matCategory, setMatCategory] = useState("Bahan Perekat");
+  const [matSubCategory, setMatSubCategory] = useState("");
+  const [matPrice, setMatPrice] = useState<number>(0);
+  const [matVendor, setMatVendor] = useState("");
+  const [matUnit, setMatUnit] = useState("pcs");
+  const [matSpec, setMatSpec] = useState("");
+
+  // Wage Form Data
+  const [wageName, setWageName] = useState("");
+  const [wageUnit, setWageUnit] = useState("hari");
+  const [wagePrice, setWagePrice] = useState<number>(0);
+
+  // Tool Form Data
+  const [toolName, setToolName] = useState("");
+  const [toolCategory, setToolCategory] = useState("Alat Bantu Konstruksi");
+  const [toolSpec, setToolSpec] = useState("");
+  const [toolUnit, setToolUnit] = useState("hari");
+  const [toolPrice, setToolPrice] = useState<number>(0);
+  const [toolVendor, setToolVendor] = useState("");
+
+  // Vendor Form Data
+  const [vendorName, setVendorName] = useState("");
+  const [vendorPhone, setVendorPhone] = useState("");
+  const [vendorAddress, setVendorAddress] = useState("");
+  const [vendorEmail, setVendorEmail] = useState("");
+  const [vendorCategory, setVendorCategory] = useState("Bahan Perekat / Semen");
+  const [vendorStatus, setVendorStatus] = useState<"Aktif" | "Non-Aktif">("Aktif");
+
+  // Form validation errors
+  const [formError, setFormError] = useState("");
+
+  // Role Checker for Mutator actions
+  const hasMutationAccess = useMemo(() => {
+    return role === "Admin" || role === "Purchasing";
+  }, [role]);
+
+  // Categories helper
+  const availableCategories = useMemo(() => {
+    const list = materials.map(m => m.kategori).filter(Boolean);
+    return Array.from(new Set(list));
+  }, [materials]);
+
+  // Tools Categories helper
+  const availableAlatCategories = useMemo(() => {
+    const list = tools.map(t => t.kategori).filter(Boolean);
+    return Array.from(new Set(list)).filter(Boolean);
+  }, [tools]);
+
+  // Vendor Categories helper
+  const availableVendorCategories = useMemo(() => {
+    const list = vendors.map(v => v.kategori).filter(Boolean);
+    return Array.from(new Set(list));
+  }, [vendors]);
+
+  // Procurement optimization toggles & calculations
+  const [showProcurementAnalysis, setShowProcurementAnalysis] = useState(false);
+  const [procurementCategoryFilter, setProcurementCategoryFilter] = useState("");
+
+  const duplicateMaterialGroups = useMemo(() => {
+    const groups: { [key: string]: Material[] } = {};
+    materials.forEach(m => {
+      // Normalise key: lowercase, trimmed, collapse whitespace
+      const key = m.namaMaterial.toLowerCase().replace(/\s+/g, ' ').trim();
+      if (!groups[key]) {
+        groups[key] = [];
+      }
+      groups[key].push(m);
+    });
+
+    return Object.entries(groups)
+      .filter(([_, list]) => list.length > 1)
+      .map(([key, list]) => {
+        const sorted = [...list].sort((a, b) => a.harga - b.harga);
+        const bestPrice = sorted[0].harga;
+        const worstPrice = sorted[sorted.length - 1].harga;
+        const potentialSavingVal = worstPrice - bestPrice;
+        const potentialSavingPct = worstPrice > 0 ? (potentialSavingVal / worstPrice) * 100 : 0;
+
+        return {
+          key,
+          namaMaterial: list[0].namaMaterial,
+          kategori: list[0].kategori,
+          satuan: list[0].satuan,
+          items: sorted,
+          bestPrice,
+          worstPrice,
+          bestVendor: sorted[0].vendor,
+          potentialSavingVal,
+          potentialSavingPct,
+        };
+      })
+      .sort((a, b) => b.potentialSavingVal - a.potentialSavingVal); // Highest potential savings first
+  }, [materials]);
+
+  // Fast map lookup for UI flags inside the standard list
+  const materialPriceStatusMap = useMemo(() => {
+    const statusMap: {
+      [id: string]: {
+        isDuplicate: boolean;
+        isCheapest: boolean;
+        bestPrice: number;
+        bestVendor: string;
+        diffPrice: number;
+        totalVendors: number;
+        pctHigher: number;
+      }
+    } = {};
+
+    duplicateMaterialGroups.forEach(group => {
+      group.items.forEach((item, index) => {
+        const isCheapest = index === 0;
+        const diffPrice = item.harga - group.bestPrice;
+        const pctHigher = group.bestPrice > 0 ? (diffPrice / group.bestPrice) * 100 : 0;
+        
+        statusMap[item.id] = {
+          isDuplicate: true,
+          isCheapest,
+          bestPrice: group.bestPrice,
+          bestVendor: group.bestVendor,
+          diffPrice,
+          totalVendors: group.items.length,
+          pctHigher
+        };
+      });
+    });
+
+    return statusMap;
+  }, [duplicateMaterialGroups]);
+
+  // Handle Sort Toggle
+  const handleSort = (field: string) => {
+    if (sortField === field) {
+      setSortDirection(prev => (prev === "asc" ? "desc" : "asc"));
+    } else {
+      setSortField(field);
+      setSortDirection("asc");
+    }
+  };
+
+  // Reset form inputs
+  const resetForm = () => {
+    setEditingItem(null);
+    setMatName("");
+    setMatCategory("Bahan Perekat");
+    setMatSubCategory("");
+    setMatPrice(0);
+    setMatVendor("");
+    setMatUnit("pcs");
+    setMatSpec("");
+
+    setWageName("");
+    setWageUnit("hari");
+    setWagePrice(0);
+
+    setToolName("");
+    setToolCategory("Alat Bantu Konstruksi");
+    setToolSpec("");
+    setToolUnit("hari");
+    setToolPrice(0);
+    setToolVendor("");
+
+    setVendorName("");
+    setVendorPhone("");
+    setVendorAddress("");
+    setVendorEmail("");
+    setVendorCategory("Bahan Perekat / Semen");
+    setVendorStatus("Aktif");
+
+    setFormError("");
+    setIsFormOpen(false);
+  };
+
+  // Populate data for Edit Mode
+  const startEdit = (item: any) => {
+    if (!hasMutationAccess) {
+      triggerToast(`Akses Ditolak: Hanya Admin atau Purchasing yang dapat memodifikasi database.`, "error");
+      return;
+    }
+    setEditingItem(item);
+    setIsFormOpen(true);
+
+    if (activeSubTab === "material") {
+      const mat = item as Material;
+      setMatName(mat.namaMaterial);
+      setMatCategory(mat.kategori);
+      setMatSubCategory(mat.subKategori);
+      setMatPrice(mat.harga);
+      setMatVendor(mat.vendor);
+      setMatUnit(mat.satuan);
+      setMatSpec(mat.spesifikasi);
+    } else if (activeSubTab === "upah") {
+      const up = item as Upah;
+      setWageName(up.namaUpah);
+      setWageUnit(up.satuan);
+      setWagePrice(up.harga);
+    } else if (activeSubTab === "alat") {
+      const tl = item as Alat;
+      setToolName(tl.namaAlat);
+      setToolCategory(tl.kategori || "Alat Bantu Konstruksi");
+      setToolSpec(tl.spesifikasi || "");
+      setToolUnit(tl.satuan);
+      setToolPrice(tl.harga);
+      setToolVendor(tl.vendor || "");
+    } else if (activeSubTab === "vendor") {
+      const vn = item as Vendor;
+      setVendorName(vn.namaVendor);
+      setVendorPhone(vn.noHp);
+      setVendorAddress(vn.alamat);
+      setVendorEmail(vn.email);
+      setVendorCategory(vn.kategori);
+      setVendorStatus(vn.status);
+    }
+  };
+
+  // Submit Handler
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError("");
+
+    if (!hasMutationAccess) {
+      triggerToast("Akses Ditolak: Role Anda saat ini tidak diizinkan mengubah database.", "error");
+      return;
+    }
+
+    try {
+      if (activeSubTab === "material") {
+        if (!matName || !matCategory || !matUnit || matPrice <= 0) {
+          setFormError("Nama, Kategori, Satuan, dan Harga harus valid ditiap field.");
+          return;
+        }
+
+        const payload = {
+          kategori: matCategory,
+          subKategori: matSubCategory || "Umum",
+          namaMaterial: matName,
+          spesifikasi: matSpec || "-",
+          satuan: matUnit,
+          harga: Number(matPrice),
+          vendor: matVendor || "Tanpa Vendor"
+        };
+
+        if (editingItem) {
+          await onUpdateMaterial({ ...editingItem, ...payload });
+          triggerToast(`Material ${matName} berhasil diperbarui!`, "success");
+        } else {
+          await onAddMaterial(payload);
+          triggerToast(`Material ${matName} berhasil ditambahkan!`, "success");
+        }
+      } else if (activeSubTab === "upah") {
+        if (!wageName || !wageUnit || wagePrice <= 0) {
+          setFormError("Nama Tenaga Kerja, Satuan, dan Tarif Upah harus valid.");
+          return;
+        }
+
+        const payload = {
+          namaUpah: wageName,
+          satuan: wageUnit,
+          harga: Number(wagePrice)
+        };
+
+        if (editingItem) {
+          await onUpdateWage({ ...editingItem, ...payload });
+          triggerToast(`Tarif Upah ${wageName} berhasil diperbarui!`, "success");
+        } else {
+          await onAddWage(payload);
+          triggerToast(`Tarif Upah ${wageName} baru berhasil dimasukkan!`, "success");
+        }
+      } else if (activeSubTab === "alat") {
+        if (!toolName || !toolCategory || !toolUnit || toolPrice <= 0) {
+          setFormError("Nama Alat, Kategori, Satuan, dan Tarif Sewa Alat harus valid.");
+          return;
+        }
+
+        const payload = {
+          namaAlat: toolName,
+          kategori: toolCategory,
+          spesifikasi: toolSpec || "-",
+          satuan: toolUnit,
+          harga: Number(toolPrice),
+          vendor: toolVendor || "Tanpa Vendor"
+        };
+
+        if (editingItem) {
+          await onUpdateTool({ ...editingItem, ...payload });
+          triggerToast(`Item Alat ${toolName} berhasil diperbarui!`, "success");
+        } else {
+          await onAddTool(payload);
+          triggerToast(`Item Alat ${toolName} baru berhasil dimasukkan!`, "success");
+        }
+      } else if (activeSubTab === "vendor") {
+        if (!vendorName || !vendorPhone || !vendorAddress) {
+          setFormError("Nama Vendor, No HP, dan Alamat harus diisi.");
+          return;
+        }
+
+        const payload = {
+          namaVendor: vendorName,
+          noHp: vendorPhone,
+          alamat: vendorAddress,
+          email: vendorEmail || "-",
+          kategori: vendorCategory || "General / Umum",
+          status: vendorStatus
+        };
+
+        if (editingItem) {
+          await onUpdateVendor({ ...editingItem, ...payload });
+          triggerToast(`Vendor "${vendorName}" berhasil diperbarui!`, "success");
+        } else {
+          await onAddVendor(payload);
+          triggerToast(`Vendor "${vendorName}" berhasil ditambahkan!`, "success");
+        }
+      }
+
+      resetForm();
+    } catch (err: any) {
+      setFormError(err.message || "Gagal memproses data.");
+    }
+  };
+
+  // Delete Handler with Confirmation dialog simulation
+  const handleDelete = async (id: string, name: string) => {
+    if (!hasMutationAccess) {
+      triggerToast("Otoritas Dibatasi: Hanya Admin atau Purchasing yang dapat menghapus data.", "error");
+      return;
+    }
+
+    const itemLabel = 
+      activeSubTab === "material" ? "material" :
+      activeSubTab === "upah" ? "tarif upah" :
+      activeSubTab === "alat" ? "alat berat/logistik" : "pemasok/vendor";
+
+    requestDeleteConfirm(
+      name,
+      `Tindakan ini menghapus item ${itemLabel} secara permanen. Pengguna atau laporan estimator yang merujuk pada item ini mungkin akan memerlukan penyesuaian ulang tarif.`,
+      async () => {
+        try {
+          if (activeSubTab === "material") {
+            await onDeleteMaterial(id);
+            triggerToast(`Material "${name}" telah dihapus.`, "info");
+          } else if (activeSubTab === "upah") {
+            await onDeleteWage(id);
+            triggerToast(`Tarif Upah "${name}" telah dihapus.`, "info");
+          } else if (activeSubTab === "alat") {
+            await onDeleteTool(id);
+            triggerToast(`Sewa Alat "${name}" telah dihapus.`, "info");
+          } else if (activeSubTab === "vendor") {
+            await onDeleteVendor(id);
+            triggerToast(`Vendor "${name}" telah dihapus.`, "info");
+          }
+        } catch (err: any) {
+          triggerToast(`Gagal menghapus: ${err.message}`, "error");
+        }
+      }
+    );
+  };
+
+  // Search & Filter & Sort Pipeline
+  const processedData = useMemo(() => {
+    let list: any[] = [];
+    if (activeSubTab === "material") list = [...materials];
+    else if (activeSubTab === "upah") list = [...wages];
+    else if (activeSubTab === "alat") list = [...tools];
+    else if (activeSubTab === "vendor") list = [...vendors];
+
+    // Filter Query
+    const query = searchQuery.toLowerCase().trim();
+    if (query) {
+      list = list.filter(item => {
+        if (activeSubTab === "material") {
+          const m = item as Material;
+          return (
+            m.id.toLowerCase().includes(query) ||
+            m.namaMaterial.toLowerCase().includes(query) ||
+            m.kategori.toLowerCase().includes(query) ||
+            m.subKategori.toLowerCase().includes(query) ||
+            m.vendor.toLowerCase().includes(query) ||
+            m.spesifikasi.toLowerCase().includes(query)
+          );
+        } else if (activeSubTab === "upah") {
+          const w = item as Upah;
+          return w.id.toLowerCase().includes(query) || w.namaUpah.toLowerCase().includes(query) || w.satuan.toLowerCase().includes(query);
+        } else if (activeSubTab === "vendor") {
+          const v = item as Vendor;
+          return (
+            v.id.toLowerCase().includes(query) ||
+            v.namaVendor.toLowerCase().includes(query) ||
+            v.noHp.toLowerCase().includes(query) ||
+            v.alamat.toLowerCase().includes(query) ||
+            v.email.toLowerCase().includes(query) ||
+            v.kategori.toLowerCase().includes(query)
+          );
+        } else {
+          const a = item as Alat;
+          return (
+            a.id.toLowerCase().includes(query) ||
+            a.namaAlat.toLowerCase().includes(query) ||
+            a.satuan.toLowerCase().includes(query) ||
+            (a.kategori && a.kategori.toLowerCase().includes(query)) ||
+            (a.spesifikasi && a.spesifikasi.toLowerCase().includes(query)) ||
+            (a.vendor && a.vendor.toLowerCase().includes(query))
+          );
+        }
+      });
+    }
+
+    // Category Filter (only for materials)
+    if (activeSubTab === "material" && categoryFilter) {
+      list = list.filter(item => (item as Material).kategori === categoryFilter);
+    }
+
+    // Category Filter (only for tools)
+    if (activeSubTab === "alat" && categoryFilter) {
+      list = list.filter(item => (item as Alat).kategori === categoryFilter);
+    }
+
+    // Category Filter (only for vendors)
+    if (activeSubTab === "vendor" && categoryFilter) {
+      list = list.filter(item => (item as Vendor).kategori === categoryFilter);
+    }
+
+    // Sort Logics
+    list.sort((a, b) => {
+      let valA: any = a[sortField] || "";
+      let valB: any = b[sortField] || "";
+
+      // Specific keys mapping if fields differ
+      if (activeSubTab === "material") {
+        if (sortField === "name") { valA = a.namaMaterial; valB = b.namaMaterial; }
+      } else if (activeSubTab === "upah") {
+        if (sortField === "name") { valA = a.namaUpah; valB = b.namaUpah; }
+      } else if (activeSubTab === "alat") {
+        if (sortField === "name") { valA = a.namaAlat; valB = b.namaAlat; }
+      } else if (activeSubTab === "vendor") {
+        if (sortField === "name") { valA = a.namaVendor; valB = b.namaVendor; }
+      }
+
+      if (typeof valA === "string") {
+        return sortDirection === "asc"
+          ? valA.localeCompare(valB)
+          : valB.localeCompare(valA);
+      } else {
+        return sortDirection === "asc"
+          ? (valA as number) - (valB as number)
+          : (valB as number) - (valA as number);
+      }
+    });
+
+    return list;
+  }, [activeSubTab, materials, wages, tools, vendors, searchQuery, categoryFilter, sortField, sortDirection]);
+
+  // Paginated layout
+  const paginatedData = useMemo(() => {
+    const startIdx = (currentPage - 1) * itemsPerPage;
+    return processedData.slice(startIdx, startIdx + itemsPerPage);
+  }, [processedData, currentPage]);
+
+  const totalPages = Math.max(1, Math.ceil(processedData.length / itemsPerPage));
+
+  // Export to CSV
+  const handleExportCSV = () => {
+    let headers: string[] = [];
+    let rows: string[][] = [];
+    let filename = "";
+
+    if (activeSubTab === "material") {
+      filename = "Database_Material_Konstruksi.csv";
+      headers = ["ID", "Kategori", "Sub Kategori", "Nama Material", "Spesifikasi", "Satuan", "Harga", "Vendor", "Timestamp"];
+      rows = materials.map(m => [
+        m.id,
+        m.kategori,
+        m.subKategori,
+        m.namaMaterial,
+        m.spesifikasi,
+        m.satuan,
+        m.harga.toString(),
+        m.vendor,
+        m.timestamp
+      ]);
+    } else if (activeSubTab === "upah") {
+      filename = "Database_Tarif_Upah.csv";
+      headers = ["ID", "Nama Pekerja", "Satuan", "Tarif Harga", "Timestamp"];
+      rows = wages.map(w => [
+        w.id,
+        w.namaUpah,
+        w.satuan,
+        w.harga.toString(),
+        w.timestamp || ""
+      ]);
+    } else if (activeSubTab === "vendor") {
+      filename = "Database_Daftar_Vendor.csv";
+      headers = ["ID", "Nama Vendor", "No HP", "Alamat", "Email", "Kategori Supply", "Status", "Timestamp"];
+      rows = vendors.map(v => [
+        v.id,
+        v.namaVendor,
+        v.noHp,
+        v.alamat,
+        v.email,
+        v.kategori,
+        v.status,
+        v.timestamp || ""
+      ]);
+    } else {
+      filename = "Database_Tarif_Alat.csv";
+      headers = ["ID", "Nama Alat", "Satuan", "Sewa Harga", "Timestamp"];
+      rows = tools.map(t => [
+        t.id,
+        t.namaAlat,
+        t.satuan,
+        t.harga.toString(),
+        t.timestamp || ""
+      ]);
+    }
+
+    const csvContent = [
+      headers.join(","),
+      ...rows.map(e => e.map(val => `"${val.replace(/"/g, '""')}"`).join(","))
+    ].join("\n");
+
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.setAttribute("href", url);
+    link.setAttribute("download", filename);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    triggerToast(`File spreadsheet "${filename}" berhasil diekspor!`, "success");
+  };
+
+  // Printable setup view
+  const handlePrint = () => {
+    window.print();
+  };
+
+  const formatRupiah = (num: number) => {
+    return new Intl.NumberFormat("id-ID", {
+      style: "currency",
+      currency: "IDR",
+      maximumFractionDigits: 0
+    }).format(num);
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Search Header and Action Panel */}
+      <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl shadow-xs border border-slate-100 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        {/* Sidebar sub-tabs switch */}
+        <div className="flex bg-slate-100 dark:bg-slate-950 p-1 rounded-xl w-fit">
+          <button
+            onClick={() => { setActiveSubTab("material"); setSearchQuery(""); setCategoryFilter(""); setCurrentPage(1); }}
+            className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+              activeSubTab === "material"
+                ? "bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 shadow-xs"
+                : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" /> Database Material
+          </button>
+          <button
+            onClick={() => { setActiveSubTab("upah"); setSearchQuery(""); setCategoryFilter(""); setCurrentPage(1); }}
+            className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+              activeSubTab === "upah"
+                ? "bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 shadow-xs"
+                : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+            }`}
+          >
+            <HardHat className="w-3.5 h-3.5" /> Database Upah
+          </button>
+          <button
+            onClick={() => { setActiveSubTab("alat"); setSearchQuery(""); setCategoryFilter(""); setCurrentPage(1); }}
+            className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+              activeSubTab === "alat"
+                ? "bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 shadow-xs"
+                : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+            }`}
+          >
+            <Wrench className="w-3.5 h-3.5" /> Database Alat
+          </button>
+          <button
+            onClick={() => { setActiveSubTab("vendor"); setSearchQuery(""); setCategoryFilter(""); setCurrentPage(1); }}
+            className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+              activeSubTab === "vendor"
+                ? "bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 shadow-xs"
+                : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+            }`}
+          >
+            <Store className="w-3.5 h-3.5" /> Daftar Vendor
+          </button>
+        </div>
+
+        {/* Global Action items */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={handleExportCSV}
+            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg shadow-2xs cursor-pointer"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> Export Excel
+          </button>
+          <button
+            onClick={handlePrint}
+            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg shadow-2xs cursor-pointer"
+          >
+            <Printer className="w-4 h-4" /> Print PDF
+          </button>
+          <button
+            onClick={() => {
+              if (!hasMutationAccess) {
+                triggerToast("Akses Ditolak: Anda butuh role Admin atau Purchasing untuk menambah data.", "error");
+                return;
+              }
+              setIsFormOpen(true);
+            }}
+            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 transition-colors rounded-lg shadow-sm cursor-pointer"
+          >
+            <Plus className="w-4 h-4" /> Tambah Data Baru
+          </button>
+        </div>
+      </div>
+
+      {/* PROCUREMENT COST-OPTIMIZATION SPOTLIGHT PANEL */}
+      {activeSubTab === "material" && duplicateMaterialGroups.length > 0 && (
+        <div className="bg-gradient-to-r from-emerald-50 to-indigo-50/70 border border-emerald-100 p-5 rounded-2xl shadow-xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 bg-emerald-600 text-white rounded-xl shadow-xs shrink-0">
+                <Coins className="w-5 h-5 animate-pulse" />
+              </div>
+              <div>
+                <h4 className="text-xs font-extrabold text-slate-800 uppercase tracking-widest flex items-center gap-2">
+                  <span>🛒 Procurement Optimization & Negosiasi Vendor</span>
+                  <span className="bg-emerald-100 text-emerald-800 text-[9px] font-extrabold px-2 py-0.5 rounded-full animate-bounce">
+                    Rekomendasi Hemat
+                  </span>
+                </h4>
+                <p className="text-[11px] text-slate-600 mt-1 leading-relaxed">
+                  Terdeteksi <span className="font-bold text-indigo-700">{duplicateMaterialGroups.length} material</span> dengan nama sama di lintas vendor. Panel ini menghitung selisih harga secara instan untuk membantu Anda bernegosiasi dan memilih supplier paling kompetitif.
+                </p>
+                <div className="flex flex-wrap items-center gap-2 mt-2">
+                  <span className="text-[10px] bg-indigo-50 text-indigo-700 font-semibold px-2 py-0.5 rounded-full border border-indigo-100">
+                    Kombinasi Terbaik Semen, Besi, Plywood, Pasir
+                  </span>
+                  <span className="text-[10px] bg-emerald-50 text-emerald-700 font-semibold px-2 py-0.5 rounded-full border border-emerald-100">
+                    Hemat hingga 30%+
+                  </span>
+                </div>
+              </div>
+            </div>
+            <button
+              onClick={() => setShowProcurementAnalysis(prev => !prev)}
+              className={`flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold rounded-xl shadow-xs transition-all cursor-pointer whitespace-nowrap self-stretch sm:self-auto justify-center ${
+                showProcurementAnalysis
+                  ? "bg-slate-800 text-white hover:bg-slate-700 text-slate-100"
+                  : "bg-indigo-600 text-white hover:bg-indigo-500"
+              }`}
+            >
+              {showProcurementAnalysis ? "Sembunyikan Analisis" : "Buka Panel Analisis Harga"}
+              <ChevronRight className={`w-4 h-4 transition-transform duration-200 ${showProcurementAnalysis ? "rotate-90" : ""}`} />
+            </button>
+          </div>
+
+          {/* Expanded Analysis View */}
+          {showProcurementAnalysis && (
+            <div className="pt-4 border-t border-slate-200/60 space-y-4 animate-fadeIn">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <h5 className="text-[10px] font-extrabold text-slate-500 uppercase tracking-widest">
+                  📋 DAFTAR BANDING HARGA & REKOMENDASI SUPPLIER
+                </h5>
+                
+                {/* Embedded Filter inside Analysis */}
+                <div className="flex items-center gap-1.5">
+                  <Filter className="w-3 h-3 text-slate-400" />
+                  <select
+                    value={procurementCategoryFilter}
+                    onChange={(e) => setProcurementCategoryFilter(e.target.value)}
+                    className="bg-white border border-slate-200 rounded-lg text-[11px] py-1 px-2.5 text-slate-600 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                  >
+                    <option value="">Semua Kategori Analisis</option>
+                    {availableCategories.map(cat => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {duplicateMaterialGroups
+                  .filter(g => !procurementCategoryFilter || g.kategori === procurementCategoryFilter)
+                  .map((group) => {
+                    return (
+                      <div key={group.key} className="bg-white rounded-xl p-4 border border-slate-200/60 shadow-xs relative overflow-hidden group hover:border-indigo-200 hover:shadow-sm transition-all">
+                        {/* Saving Tag corner */}
+                        <div className="absolute top-0 right-0 bg-emerald-600 text-white font-extrabold text-[9px] px-2.5 py-1 rounded-bl-lg font-mono tracking-tight shadow-xs">
+                          Hemat Rp {formatRupiah(group.potentialSavingVal)} ({group.potentialSavingPct.toFixed(1)}%)
+                        </div>
+
+                        <div className="mb-2.5">
+                          <span className="text-[9px] bg-slate-100 text-slate-500 font-bold px-1.5 py-0.5 rounded font-mono uppercase">
+                            {group.kategori}
+                          </span>
+                          <h6 className="text-xs font-bold text-slate-800 mt-1 flex items-center gap-1.5">
+                            {group.namaMaterial}
+                          </h6>
+                          <p className="text-[10px] text-slate-400 font-mono mt-0.5">Satuan: {group.satuan}</p>
+                        </div>
+
+                        {/* Comparative bar visualization */}
+                        <div className="space-y-3 mt-3">
+                          {group.items.map((item, index) => {
+                            const isChapest = index === 0;
+                            // Calculate percentage bar relative to the max price in this group
+                            const relativePct = group.worstPrice > 0 ? (item.harga / group.worstPrice) * 100 : 0;
+                            return (
+                              <div key={item.id} className="text-[11px]">
+                                <div className="flex items-center justify-between text-slate-700 mb-1">
+                                  <span className="font-semibold flex items-center gap-1">
+                                    <span className="text-xs">{isChapest ? "🟢" : "🔴"}</span>{" "}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setActiveSubTab("vendor");
+                                        setSearchQuery(item.vendor);
+                                        setCategoryFilter("");
+                                        setCurrentPage(1);
+                                        triggerToast(`Membuka profil vendor: "${item.vendor}"`, "success");
+                                      }}
+                                      className={`hover:text-indigo-600 hover:underline cursor-pointer text-left focus:outline-none transition-colors ${
+                                        isChapest ? "text-slate-800 font-bold" : "text-slate-500"
+                                      }`}
+                                      title="Klik untuk langsung melihat profil & kontak vendor ini"
+                                    >
+                                      {item.vendor}
+                                    </button>
+                                    {isChapest && (
+                                      <span className="bg-emerald-50 text-emerald-800 text-[9px] font-extrabold px-1 py-0.5 rounded border border-emerald-200">
+                                        Termurah
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="font-mono font-bold text-slate-950">
+                                    {formatRupiah(item.harga)}
+                                    {index > 0 && (
+                                      <span className="text-xs text-rose-500 font-normal ml-1">
+                                        (+{((item.harga - group.bestPrice) / group.bestPrice * 100).toFixed(0)}%)
+                                      </span>
+                                    )}
+                                  </span>
+                                </div>
+                                <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                                  <div
+                                    style={{ width: `${relativePct}%` }}
+                                    className={`h-full rounded-full transition-all duration-500 ${
+                                      isChapest ? "bg-emerald-500" : "bg-slate-400"
+                                    }`}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <div className="mt-4 pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-slate-500">
+                          <span>
+                            Diferensiasi: <strong className="text-slate-700">Rp {formatRupiah(group.potentialSavingVal)} / {group.satuan}</strong>
+                          </span>
+                          <span className="text-emerald-700 font-semibold bg-emerald-50 px-2 py-0.5 rounded-lg border border-emerald-100 flex items-center gap-1">
+                            🏆 Supplier Utama:{" "}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveSubTab("vendor");
+                                setSearchQuery(group.bestVendor);
+                                setCategoryFilter("");
+                                setCurrentPage(1);
+                                triggerToast(`Membuka profil vendor: "${group.bestVendor}"`, "success");
+                              }}
+                              className="font-extrabold text-emerald-800 hover:text-indigo-700 hover:underline cursor-pointer focus:outline-none"
+                              title="Klik untuk langsung melihat detail profil vendor utama ini"
+                            >
+                              {group.bestVendor}
+                            </button>
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Database Filters & Table Layout */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-100 dark:border-slate-800 overflow-hidden animate-fadeIn">
+        {/* Dynamic filter toolbar */}
+        <div className="p-4 bg-slate-50/50 dark:bg-slate-950/30 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row gap-3">
+          <div className="relative flex-1">
+            <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-slate-400">
+              <Search className="w-4 h-4" />
+            </span>
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
+              placeholder={
+                activeSubTab === "material"
+                  ? "Cari nama material, kategori, spesifikasi, atau vendor..."
+                  : activeSubTab === "upah"
+                  ? "Cari nama pekerja..."
+                  : activeSubTab === "vendor"
+                  ? "Cari nama vendor, no hp, alamat, email, atau kategori..."
+                  : "Cari nama alat, spesifikasi, kategori, atau vendor..."
+              }
+              className="w-full pl-9 pr-4 py-2 border border-slate-200 dark:border-slate-800 rounded-lg text-xs bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            />
+          </div>
+
+          {activeSubTab === "material" && (
+            <div className="flex items-center gap-2">
+              <Filter className="w-3.5 h-3.5 text-slate-400" />
+              <select
+                value={categoryFilter}
+                onChange={(e) => { setCategoryFilter(e.target.value); setCurrentPage(1); }}
+                className="border border-slate-200 dark:border-slate-800 rounded-lg text-xs py-2 px-3 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-105 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+              >
+                <option value="">Semua Kategori</option>
+                {availableCategories.map(cat => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {activeSubTab === "alat" && (
+            <div className="flex items-center gap-2">
+              <Filter className="w-3.5 h-3.5 text-slate-400" />
+              <select
+                value={categoryFilter}
+                onChange={(e) => { setCategoryFilter(e.target.value); setCurrentPage(1); }}
+                className="border border-slate-200 dark:border-slate-800 rounded-lg text-xs py-2 px-3 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-105 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+              >
+                <option value="">Semua Kategori Alat</option>
+                {availableAlatCategories.map(cat => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {activeSubTab === "vendor" && (
+            <div className="flex items-center gap-2">
+              <Filter className="w-3.5 h-3.5 text-slate-400" />
+              <select
+                value={categoryFilter}
+                onChange={(e) => { setCategoryFilter(e.target.value); setCurrentPage(1); }}
+                className="border border-slate-200 dark:border-slate-800 rounded-lg text-xs py-2 px-3 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-105 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+              >
+                <option value="">Semua Kategori Supply</option>
+                {availableVendorCategories.map(cat => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+
+        {/* Data table */}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-100 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/30 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                <th
+                  onClick={() => handleSort("id")}
+                  className="px-6 py-3.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-950 select-none"
+                >
+                  ID {sortField === "id" && (sortDirection === "asc" ? "▲" : "▼")}
+                </th>
+                <th
+                  onClick={() => handleSort("name")}
+                  className="px-6 py-3.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-950 select-none"
+                >
+                  {activeSubTab === "material" ? "Nama Material" : activeSubTab === "upah" ? "Kelompok Tenaga Kerja" : activeSubTab === "vendor" ? "Nama Vendor" : "Deskripsi Alat"} {sortField === "name" && (sortDirection === "asc" ? "▲" : "▼")}
+                </th>
+                {(activeSubTab === "material" || activeSubTab === "alat") && (
+                  <>
+                    <th className="px-6 py-3.5">Kategori & Spek</th>
+                    <th className="px-6 py-3.5">Vendor Supplier</th>
+                  </>
+                )}
+                {activeSubTab === "vendor" && (
+                  <>
+                    <th className="px-6 py-3.5 font-bold">No HP / Kontak</th>
+                    <th className="px-6 py-3.5 font-bold">Alamat Lengkap</th>
+                    <th className="px-6 py-3.5 font-bold">Kategori Supply</th>
+                    <th className="px-6 py-3.5 font-bold">Keandalan Vendor</th>
+                    <th className="px-6 py-3.5 text-center font-bold">Status</th>
+                  </>
+                )}
+                {activeSubTab !== "vendor" && (
+                  <>
+                    <th className="px-6 py-3.5 text-center">Satuan</th>
+                    <th
+                      onClick={() => handleSort("harga")}
+                      className="px-6 py-3.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-950 select-none text-right"
+                    >
+                      Tarif Satuan {sortField === "harga" && (sortDirection === "asc" ? "▲" : "▼")}
+                    </th>
+                  </>
+                )}
+                <th className="px-6 py-3.5 text-right">Aksi</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+              {paginatedData.map((item) => (
+                <tr key={item.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-950/40 transition-colors">
+                  <td className="px-6 py-4 font-mono font-bold text-indigo-700 dark:text-indigo-400 whitespace-nowrap">
+                    {item.id}
+                  </td>
+                  <td className="px-6 py-4 whitespace-nowrap font-medium text-slate-800 dark:text-slate-100">
+                    <div>{activeSubTab === "material" ? item.namaMaterial : activeSubTab === "upah" ? item.namaUpah : activeSubTab === "vendor" ? item.namaVendor : item.namaAlat}</div>
+                    {(activeSubTab === "material" || activeSubTab === "alat") && item.spesifikasi && (
+                      <span className="text-[10px] text-slate-400 dark:text-slate-500 block font-mono">{item.spesifikasi}</span>
+                    )}
+                    {activeSubTab === "material" && materialPriceStatusMap[item.id] && (
+                      <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+                        {materialPriceStatusMap[item.id].isCheapest ? (
+                          <span className="inline-flex items-center gap-1 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 text-[10px] px-2 py-0.5 rounded font-bold border border-emerald-205 dark:border-emerald-850">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                            Harga Terbaik ({materialPriceStatusMap[item.id].totalVendors} Vendor)
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => {
+                              setShowProcurementAnalysis(true);
+                              setProcurementCategoryFilter(item.kategori);
+                              triggerToast(`Membandingkan alternatif untuk "${item.namaMaterial}"`, "info");
+                            }}
+                            className="inline-flex items-center gap-1 bg-rose-50 dark:bg-rose-950/20 text-rose-700 dark:text-rose-400 text-[10px] px-2 py-0.5 rounded font-bold border border-rose-200 dark:border-rose-900/40 hover:bg-rose-100 dark:hover:bg-rose-950 transition-colors cursor-pointer text-left"
+                            title={`Ada alternatif yang lebih murah sebesar Rp ${(item.harga - materialPriceStatusMap[item.id].bestPrice).toLocaleString('id-ID')} dari ${materialPriceStatusMap[item.id].bestVendor}`}
+                          >
+                            ⚠️ Ada Alternatif Lebih Murah (-{materialPriceStatusMap[item.id].pctHigher.toFixed(0)}%)
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {activeSubTab === "vendor" && item.email && (
+                      <span className="text-[10px] text-indigo-500 dark:text-indigo-400 block font-mono font-medium">{item.email}</span>
+                    )}
+                  </td>
+                  {(activeSubTab === "material" || activeSubTab === "alat") && (
+                    <>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <span className="px-2 py-0.5 rounded-md bg-purple-50 dark:bg-purple-950/30 text-purple-700 dark:text-purple-400 font-semibold text-[10px]">
+                          {item.kategori}
+                        </span>
+                        {activeSubTab === "material" && (
+                          <span className="text-slate-400 dark:text-slate-500 block text-[10px] mt-0.5">
+                            {item.subKategori}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        {item.vendor ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveSubTab("vendor");
+                              setSearchQuery(item.vendor);
+                              setCategoryFilter("");
+                              setCurrentPage(1);
+                              triggerToast(`Membuka profil vendor: "${item.vendor}"`, "success");
+                            }}
+                            className="inline-flex items-center gap-1.5 text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 hover:underline font-semibold cursor-pointer text-left focus:outline-none"
+                            title="Klik untuk melihat detail profil vendor ini secara langsung"
+                          >
+                            <Store className="w-3.5 h-3.5 text-indigo-400 dark:text-indigo-500 shrink-0" />
+                            <span>{item.vendor}</span>
+                          </button>
+                        ) : (
+                          <span className="text-slate-400 italic font-mono dark:text-slate-600">-</span>
+                        )}
+                      </td>
+                    </>
+                  )}
+                  {activeSubTab === "vendor" && (
+                    <>
+                      <td className="px-6 py-4 text-slate-700 dark:text-slate-300 whitespace-nowrap font-semibold">
+                        {item.noHp || "-"}
+                      </td>
+                      <td className="px-6 py-4 text-slate-500 dark:text-slate-450 max-w-xs truncate" title={item.alamat}>
+                        {item.alamat || "-"}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <span className="px-2 py-0.5 rounded-md bg-purple-50 dark:bg-purple-955/30 text-purple-700 dark:text-purple-400 font-semibold text-[10px]">
+                          {item.kategori || "Bahan Bangunan"}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap relative group">
+                        {(() => {
+                          const info = getVendorReliabilityInfo(item.namaVendor);
+                          return (
+                            <>
+                              <div className="space-y-1 cursor-help">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-extrabold text-slate-800 dark:text-slate-200 text-xs">{info.rating.toFixed(1)}</span>
+                                  <div className="flex items-center text-amber-500 text-xs tracking-tight">
+                                    {Array.from({ length: 5 }).map((_, idx) => (
+                                      <span key={idx} className={idx < Math.round(info.rating) ? "text-amber-500" : "text-slate-200"}>
+                                        ★
+                                      </span>
+                                    ))}
+                                  </div>
+                                  <span className="text-[10px] text-slate-400">({info.totalReviews} trans)</span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 text-[9px]">
+                                  <span className="bg-emerald-50 text-emerald-700 font-bold px-1.5 py-0.5 rounded border border-emerald-100 flex items-center gap-0.5" title="Stabilitas Harga">
+                                    ⚖️ Stabilitas: {info.stability}/5
+                                  </span>
+                                  <span className="bg-sky-50 text-sky-700 font-bold px-1.5 py-0.5 rounded border border-sky-100 flex items-center gap-0.5" title="Kecepatan Pengiriman">
+                                    ⚡ Kirim: {info.deliveryText}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {/* Detailed Hover Popover */}
+                              <div className="absolute right-full mr-3 top-1/2 -translate-y-1/2 w-80 bg-slate-900 text-white rounded-2xl p-4 shadow-2xl border border-slate-800 z-50 hidden group-hover:block pointer-events-none transition-all duration-200">
+                                {/* Triangle arrow pointing to the badge */}
+                                <div className="absolute top-1/2 -right-1.5 -translate-y-1/2 w-3 h-3 bg-slate-900 border-t border-r border-slate-800 rotate-45"></div>
+
+                                <div className="relative space-y-3.5">
+                                  {/* Title & Grade Badge */}
+                                  <div className="flex items-start justify-between gap-1.5">
+                                    <div className="min-w-0">
+                                      <span className="block text-[8px] text-indigo-400 font-extrabold tracking-widest uppercase font-mono mb-0.5">Analisis Kinerja</span>
+                                      <h5 className="text-xs font-black text-white truncate">{item.namaVendor}</h5>
+                                    </div>
+                                    <span className="bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2 py-0.5 rounded text-[9px] font-extrabold flex items-center gap-1 uppercase tracking-wider shrink-0">
+                                      <Award className="w-3.5 h-3.5" /> Grade A
+                                    </span>
+                                  </div>
+
+                                  {/* Overall Rating Stats */}
+                                  <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800/60 flex items-center gap-3">
+                                    <div className="text-center shrink-0 pr-3 border-r border-slate-800">
+                                      <span className="block text-lg font-black font-mono leading-none text-white">{info.rating.toFixed(1)}</span>
+                                      <span className="text-[8px] text-slate-400 font-mono mt-1 block">Rating</span>
+                                    </div>
+                                    <div className="text-xs space-y-0.5 flex-1 min-w-0">
+                                      <div className="flex items-center text-amber-500 text-[10px] tracking-tight">
+                                        {Array.from({ length: 5 }).map((_, idx) => (
+                                          <span key={idx} className={idx < Math.round(info.rating) ? "text-amber-400" : "text-slate-800"}>
+                                            ★
+                                          </span>
+                                        ))}
+                                      </div>
+                                      <span className="block text-[9px] text-slate-400 mt-1 truncate">Keandalan Tinggi &bull; {info.totalReviews} Proyek Resmi</span>
+                                    </div>
+                                  </div>
+
+                                  {/* Feedback tags */}
+                                  <div>
+                                    <span className="block text-[8px] text-slate-400 font-bold uppercase tracking-wider mb-1.5 font-mono">Sentimen & Feedback Terkini:</span>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {info.feedbackTags.map((tag, tIdx) => (
+                                        <span key={tIdx} className="bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 px-2 py-0.5 rounded-md font-bold text-[9px] flex items-center gap-1">
+                                          <ThumbsUp className="w-2.5 h-2.5 text-indigo-400" /> {tag}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </div>
+
+                                  {/* Progress bar performance indices */}
+                                  <div className="space-y-2 pt-2 border-t border-slate-800/85">
+                                    <span className="block text-[8px] text-slate-400 font-bold uppercase tracking-wider font-mono">Metrik Histori Transaksi:</span>
+
+                                    {/* Response Rate */}
+                                    <div className="space-y-1">
+                                      <div className="flex justify-between text-[9px]">
+                                        <span className="text-slate-300">Tingkat Respon Hubungan</span>
+                                        <span className="font-extrabold text-white font-mono">{info.historicalMetrics.responseRate}%</span>
+                                      </div>
+                                      <div className="w-full bg-slate-800 h-1 rounded-full overflow-hidden">
+                                        <div
+                                          className="bg-indigo-500 h-full rounded-full transition-all duration-300"
+                                          style={{ width: `${info.historicalMetrics.responseRate}%` }}
+                                        ></div>
+                                      </div>
+                                    </div>
+
+                                    {/* On Time Supply Rate */}
+                                    <div className="space-y-1">
+                                      <div className="flex justify-between text-[9px]">
+                                        <span className="text-slate-300">Akurasi Waktu Pengiriman</span>
+                                        <span className="font-extrabold text-white font-mono">{info.historicalMetrics.onTimeDelivery}%</span>
+                                      </div>
+                                      <div className="w-full bg-slate-800 h-1 rounded-full overflow-hidden">
+                                        <div
+                                          className="bg-sky-500 h-full rounded-full transition-all duration-300"
+                                          style={{ width: `${info.historicalMetrics.onTimeDelivery}%` }}
+                                        ></div>
+                                      </div>
+                                    </div>
+
+                                    {/* Quality / Description Accuracy */}
+                                    <div className="space-y-1">
+                                      <div className="flex justify-between text-[9px]">
+                                        <span className="text-slate-300">Keselarasan Spesifikasi</span>
+                                        <span className="font-extrabold text-white font-mono">{info.historicalMetrics.qualityAccuracy}%</span>
+                                      </div>
+                                      <div className="w-full bg-slate-800 h-1 rounded-full overflow-hidden">
+                                        <div
+                                          className="bg-emerald-500 h-full rounded-full transition-all duration-300"
+                                          style={{ width: `${info.historicalMetrics.qualityAccuracy}%` }}
+                                        ></div>
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  {/* Info Tip */}
+                                  <div className="text-[8px] text-amber-300/90 leading-normal pt-1 flex items-start gap-1">
+                                    <span className="shrink-0 font-bold font-mono">📝</span>
+                                    <span>Klik &ldquo;Banding Harga Pemasok&rdquo; untuk meriset grafik volatilitas & menyalin template negosiasi WhatsApp.</span>
+                                  </div>
+                                </div>
+                              </div>
+                            </>
+                          );
+                        })()}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-center">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          item.status === "Aktif"
+                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                            : "bg-slate-100 text-slate-600 border border-slate-200"
+                        }`}>
+                          {item.status || "Aktif"}
+                        </span>
+                      </td>
+                    </>
+                  )}
+                  {activeSubTab !== "vendor" && (
+                    <>
+                      <td className="px-6 py-4 text-center text-slate-600 whitespace-nowrap">
+                        {item.satuan}
+                      </td>
+                      <td className="px-6 py-4 text-right font-mono font-bold text-slate-800 whitespace-nowrap">
+                        {formatRupiah(item.harga)}
+                      </td>
+                    </>
+                  )}
+                  <td className="px-6 py-4 text-right whitespace-nowrap">
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        onClick={() => startEdit(item)}
+                        className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors cursor-pointer"
+                        title="Edit data"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => handleDelete(item.id, activeSubTab === "material" ? item.namaMaterial : activeSubTab === "upah" ? item.namaUpah : activeSubTab === "vendor" ? item.namaVendor : item.namaAlat)}
+                        className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors cursor-pointer"
+                        title="Hapus data"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+
+              {paginatedData.length === 0 && (
+                <tr>
+                  <td colSpan={(activeSubTab === "material" || activeSubTab === "alat") ? 7 : activeSubTab === "vendor" ? 8 : 5} className="px-6 py-12 text-center text-slate-400 bg-slate-50/50">
+                    <Search className="w-8 h-8 mx-auto mb-2 text-slate-300 animate-bounce" />
+                    <p className="text-xs font-semibold text-slate-500">Tidak ada data ditemukan</p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">Coba sesuaikan kata kunci pencarian atau filter kategori Anda</p>
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Pagination Section */}
+        {processedData.length > 0 && (
+          <div className="p-4 border-t border-slate-100 flex items-center justify-between">
+            <span className="text-[11px] text-slate-500">
+              Menampilkan <span className="font-semibold">{(currentPage - 1) * itemsPerPage + 1}</span> hingga{" "}
+              <span className="font-semibold">{Math.min(currentPage * itemsPerPage, processedData.length)}</span> dari{" "}
+              <span className="font-semibold">{processedData.length}</span> baris
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => setCurrentPage(prev => Math.max(1, prev - 1))}
+                disabled={currentPage === 1}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 disabled:opacity-50 disabled:hover:bg-transparent cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              {Array.from({ length: totalPages }).map((_, idx) => (
+                <button
+                  key={idx}
+                  onClick={() => setCurrentPage(idx + 1)}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-lg ${
+                    currentPage === idx + 1
+                      ? "bg-indigo-600 text-white"
+                      : "text-slate-600 hover:bg-slate-100"
+                  } cursor-pointer`}
+                >
+                  {idx + 1}
+                </button>
+              ))}
+              <button
+                onClick={() => setCurrentPage(prev => Math.min(totalPages, prev + 1))}
+                disabled={currentPage === totalPages}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 disabled:opacity-50 disabled:hover:bg-transparent cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Role warnings */}
+      {!hasMutationAccess && (
+        <div className="bg-amber-50 border border-amber-200/60 p-4 rounded-xl flex gap-3 text-amber-800 text-xs shadow-xs">
+          <ShieldAlert className="w-5 h-5 text-amber-600 shrink-0" />
+          <div>
+            <p className="font-bold">Mode Terbatas (View-Only): Akun {role}</p>
+            <p className="mt-0.5 text-amber-700">Role Anda saat ini hanya diperkenankan membaca database material. Hubungi administrator atau beralih ke role **Admin** / **Purchasing** di panel navigasi atas untuk melakukan manipulasi atau penambahan data.</p>
+          </div>
+        </div>
+      )}
+
+      {/* Creation / Edit Modal Dialog */}
+      {isFormOpen && (
+        <div className="fixed inset-0 bg-slate-900/65 flex items-center justify-center p-4 z-50 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-100 max-w-lg w-full overflow-hidden transform transition-all">
+            {/* Header */}
+            <div className="bg-slate-50 p-4 border-b border-slate-100 flex justify-between items-center">
+              <h3 className="font-bold text-sm text-slate-800">
+                {editingItem ? `Edit Data: ${editingItem.id}` : `Tambah Data ${activeSubTab === "material" ? "Material Konstruksi" : activeSubTab === "upah" ? "Upah" : activeSubTab === "alat" ? "Alat" : "Vendor"} Baru`}
+              </h3>
+              <button onClick={resetForm} className="text-slate-400 hover:text-slate-600 transition-colors p-1 rounded-lg">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Form */}
+            <form onSubmit={handleSubmit} className="p-6 space-y-4">
+              {formError && (
+                <div className="bg-rose-50 text-rose-800 p-3 rounded-lg text-xs border border-rose-100 font-medium">
+                  {formError}
+                </div>
+              )}
+
+              {/* Automatic ID Display notification */}
+              {!editingItem && (
+                <div className="p-2.5 bg-indigo-50 border border-indigo-100 text-indigo-800 rounded-lg text-[10px] font-mono">
+                  Sistem akan secara otomatis menyusun ID baris baru (e.g. {activeSubTab === "material" ? "MAT" : activeSubTab === "upah" ? "UPH" : activeSubTab === "alat" ? "ALT" : "VND"}-00XX) dan Timestamp penulisan cloud.
+                </div>
+              )}
+
+              {activeSubTab === "material" ? (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Nama Material *</label>
+                      <input
+                        type="text"
+                        value={matName}
+                        onChange={(e) => setMatName(e.target.value)}
+                        placeholder="e.g. Semen Tonasa 50kg, Papan Kayu"
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Kategori *</label>
+                      <select
+                        value={matCategory}
+                        onChange={(e) => setMatCategory(e.target.value)}
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg bg-white"
+                      >
+                        <option value="Bahan Perekat">Bahan Perekat (PCC/Portland)</option>
+                        <option value="Bahan Agregat">Bahan Agregat (Pasir/Kerikil/Sirtu)</option>
+                        <option value="Bahan Pasangan">Bahan Pasangan (Bata/Hebel/Batu Kali)</option>
+                        <option value="Bahan Besi">Bahan Besi (Wiremesh/Rebar/Bendrat)</option>
+                        <option value="Bahan Kayu">Bahan Kayu (Bekisting/Plywood/Teakwood)</option>
+                        <option value="Bahan finishing">Bahan Finishing (Cat/Keramik/Granit)</option>
+                        <option value="Instalasi Air & Listrik">Instalasi Air & Listrik</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Sub Kategori</label>
+                      <input
+                        type="text"
+                        value={matSubCategory}
+                        onChange={(e) => setMatSubCategory(e.target.value)}
+                        placeholder="e.g. Semen Portland, Pasir Pasang"
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Satuan *</label>
+                      <input
+                        type="text"
+                        value={matUnit}
+                        onChange={(e) => setMatUnit(e.target.value)}
+                        placeholder="e.g. zak, m3, bh, btg, kg"
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Harga Vendor Satuan (Rp) *</label>
+                      <input
+                        type="number"
+                        value={matPrice || ""}
+                        onChange={(e) => setMatPrice(Number(e.target.value))}
+                        placeholder="e.g. 75000"
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg font-mono"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1 flex items-center justify-between">
+                        <span>Nama Vendor Distributor *</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveSubTab("vendor");
+                            setVendorName("");
+                            setVendorPhone("");
+                            setVendorAddress("");
+                            setVendorEmail("");
+                            setVendorCategory("Bahan Perekat / Semen");
+                            setVendorStatus("Aktif");
+                            triggerToast("Silakan daftarkan vendor baru di sini", "info");
+                          }}
+                          className="text-[10px] text-indigo-600 hover:text-indigo-800 font-bold hover:underline cursor-pointer flex items-center gap-0.5 normal-case"
+                        >
+                          + Daftar Vendor Baru
+                        </button>
+                      </label>
+                      <select
+                        value={matVendor}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === "__ADD_NEW__") {
+                            setActiveSubTab("vendor");
+                            setVendorName("");
+                            setVendorPhone("");
+                            setVendorAddress("");
+                            setVendorEmail("");
+                            setVendorCategory("Bahan Perekat / Semen");
+                            setVendorStatus("Aktif");
+                            triggerToast("Silakan daftarkan vendor baru di sini", "info");
+                          } else {
+                            setMatVendor(val);
+                          }
+                        }}
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg bg-white font-medium"
+                        required
+                      >
+                        <option value="">-- Pilih Vendor Terdaftar --</option>
+                        {vendors.map((v) => (
+                          <option key={v.id} value={v.namaVendor}>
+                            🏢 {v.namaVendor} [{v.kategori}]
+                          </option>
+                        ))}
+                        <option value="__ADD_NEW__" className="text-indigo-600 font-bold bg-indigo-50">
+                          ➕ + Tambah Vendor Baru Ke Database...
+                        </option>
+                      </select>
+                      <p className="text-[10px] text-slate-400 mt-1">
+                        Pilihan link otomatis dengan data di sub-tab Daftar Vendor.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Spesifikasi Detail</label>
+                    <textarea
+                      value={matSpec}
+                      onChange={(e) => setMatSpec(e.target.value)}
+                      placeholder="e.g. Mutu SNI, Ketebalan 0.8mm full, gradasi batu split cerah"
+                      className="w-full text-xs p-2.5 border border-slate-200 rounded-lg h-16"
+                    />
+                  </div>
+                </>
+              ) : activeSubTab === "upah" ? (
+                <>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Nama Tenaga Kerja *</label>
+                    <input
+                      type="text"
+                      value={wageName}
+                      onChange={(e) => setWageName(e.target.value)}
+                      placeholder="e.g. Tukang Batu Terampil, Mandor Utama"
+                      className="w-full text-xs p-2.5 border border-slate-200 rounded-lg"
+                      required
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Satuan Tarif *</label>
+                      <input
+                        type="text"
+                        value={wageUnit}
+                        onChange={(e) => setWageUnit(e.target.value)}
+                        placeholder="e.g. hari, jam, m3"
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Harga per Satuan (Rp) *</label>
+                      <input
+                        type="number"
+                        value={wagePrice || ""}
+                        onChange={(e) => setWagePrice(Number(e.target.value))}
+                        placeholder="e.g. 135000"
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg font-mono"
+                        required
+                      />
+                    </div>
+                  </div>
+                </>
+              ) : activeSubTab === "alat" ? (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Nama Alat *</label>
+                      <input
+                        type="text"
+                        value={toolName}
+                        onChange={(e) => setToolName(e.target.value)}
+                        placeholder="e.g. Concrete Mixer Mini, Excavator PC-50"
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Kategori Alat *</label>
+                      <select
+                        value={toolCategory}
+                        onChange={(e) => setToolCategory(e.target.value)}
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg bg-white"
+                      >
+                        <option value="Alat Bantu Konstruksi">Alat Bantu Konstruksi</option>
+                        <option value="Alat Berat Excavation">Alat Berat Excavation</option>
+                        <option value="Alat Pemadat Tanah">Alat Pemadat Tanah</option>
+                        <option value="Alat Penyedia Daya / Power">Alat Penyedia Daya / Power</option>
+                        <option value="Alat Transportasi & Crane">Alat Transportasi & Crane</option>
+                        <option value="Alat Pemotong & Sawing">Alat Pemotong & Sawing</option>
+                        <option value="Umum / Lain-lain">Umum / Lain-lain</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Satuan Sewa *</label>
+                      <input
+                        type="text"
+                        value={toolUnit}
+                        onChange={(e) => setToolUnit(e.target.value)}
+                        placeholder="e.g. hari, jam, m3"
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Biaya Sewa / Penggunaan (Rp) *</label>
+                      <input
+                        type="number"
+                        value={toolPrice || ""}
+                        onChange={(e) => setToolPrice(Number(e.target.value))}
+                        placeholder="e.g. 350000"
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg font-mono"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1 flex items-center justify-between">
+                        <span>Penyedia / Vendor Alat *</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveSubTab("vendor");
+                            setVendorName("");
+                            setVendorPhone("");
+                            setVendorAddress("");
+                            setVendorEmail("");
+                            setVendorCategory("Penyedia Alat Berat / Sewa");
+                            setVendorStatus("Aktif");
+                            triggerToast("Silakan daftarkan vendor sewa baru di sini", "info");
+                          }}
+                          className="text-[10px] text-indigo-600 hover:text-indigo-800 font-bold hover:underline cursor-pointer flex items-center gap-0.5 normal-case"
+                        >
+                          + Daftar Vendor Alat
+                        </button>
+                      </label>
+                      <select
+                        value={toolVendor}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === "__ADD_NEW__") {
+                            setActiveSubTab("vendor");
+                            setVendorName("");
+                            setVendorPhone("");
+                            setVendorAddress("");
+                            setVendorEmail("");
+                            setVendorCategory("Penyedia Alat Berat / Sewa");
+                            setVendorStatus("Aktif");
+                            triggerToast("Silakan daftarkan vendor sewa baru di sini", "info");
+                          } else {
+                            setToolVendor(val);
+                          }
+                        }}
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg bg-white font-medium"
+                        required
+                      >
+                        <option value="">-- Pilih Vendor Terdaftar --</option>
+                        {vendors.map((v) => (
+                          <option key={v.id} value={v.namaVendor}>
+                            🏢 {v.namaVendor} [{v.kategori}]
+                          </option>
+                        ))}
+                        <option value="__ADD_NEW__" className="text-indigo-600 font-bold bg-indigo-50">
+                          ➕ + Tambah Vendor Baru Ke Database...
+                        </option>
+                      </select>
+                      <p className="text-[10px] text-slate-400 mt-1">
+                        Pilihan link otomatis dengan data di sub-tab Daftar Vendor.
+                      </p>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Spesifikasi Detail Alat</label>
+                      <textarea
+                        value={toolSpec}
+                        onChange={(e) => setToolSpec(e.target.value)}
+                        placeholder="e.g. Kapasitas 350 Liter, Engine Dongfeng 8 HP"
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg h-[62px] resize-none"
+                      />
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Nama Vendor *</label>
+                      <input
+                        type="text"
+                        value={vendorName}
+                        onChange={(e) => setVendorName(e.target.value)}
+                        placeholder="e.g. PT Semen Sentosa, CV Baja Mandiri"
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">No HP / WhatsApp *</label>
+                      <input
+                        type="text"
+                        value={vendorPhone}
+                        onChange={(e) => setVendorPhone(e.target.value)}
+                        placeholder="e.g. 08123456789"
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Email Vendor</label>
+                      <input
+                        type="email"
+                        value={vendorEmail}
+                        onChange={(e) => setVendorEmail(e.target.value)}
+                        placeholder="e.g. sales@vendor.com"
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Kategori Supply Utama</label>
+                      <select
+                        value={vendorCategory}
+                        onChange={(e) => setVendorCategory(e.target.value)}
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg bg-white"
+                      >
+                        <option value="Bahan Perekat / Semen">Bahan Perekat / Semen</option>
+                        <option value="Agregat & Pasir">Agregat & Pasir</option>
+                        <option value="Bata, Hebel & Batu Kali">Bata, Hebel & Batu Kali</option>
+                        <option value="Besi, Baja & Rebar">Besi, Baja & Rebar</option>
+                        <option value="Kayu, Multiplex & Plywood">Kayu, Multiplex & Plywood</option>
+                        <option value="Finishing, Cat & Keramik">Finishing, Cat & Keramik</option>
+                        <option value="Alat Berat / Rental">Alat Berat / Rental</option>
+                        <option value="Mekanikal & Elektrikal">Mekanikal & Elektrikal</option>
+                        <option value="Lain-lain / General">Lain-lain / General</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Status Keaktifan Vendor</label>
+                    <select
+                      value={vendorStatus}
+                      onChange={(e) => setVendorStatus(e.target.value as "Aktif" | "Non-Aktif")}
+                      className="w-full text-xs p-2.5 border border-slate-200 rounded-lg bg-white"
+                    >
+                      <option value="Aktif">🟢 Aktif (Siap Supplai / Bekerjasama)</option>
+                      <option value="Non-Aktif">🔴 Non-Aktif (Kontak Ditangguhkan)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Alamat Lengkap Kantor / Gudang *</label>
+                    <textarea
+                      value={vendorAddress}
+                      onChange={(e) => setVendorAddress(e.target.value)}
+                      placeholder="e.g. Jl. Raya Industri No. 45, Sidoarjo, Jawa Timur"
+                      className="w-full text-xs p-2.5 border border-slate-200 rounded-lg h-16"
+                      required
+                    />
+                  </div>
+                </>
+              )}
+
+              {/* Bottom Buttons */}
+              <div className="pt-4 border-t border-slate-100 flex justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={resetForm}
+                  className="px-4 py-2 text-xs font-semibold text-slate-500 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 transition-colors rounded-lg shadow-xs cursor-pointer"
+                >
+                  {editingItem ? "Perbarui Data" : "Simpan Database"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
